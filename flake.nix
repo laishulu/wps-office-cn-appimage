@@ -87,6 +87,9 @@
           # 1. Copy core office binaries
           cp -r opt/kingsoft/wps-office/office6 AppDir/opt/kingsoft/wps-office/
 
+          # Ensure normal writable permissions inside AppDir (avoids Nix 0444 read-only inheritance)
+          chmod -R u+w AppDir
+
           # Remove obsolete bundled libraries to prevent conflicts with host graphics/glibc
           rm -f AppDir/opt/kingsoft/wps-office/office6/libstdc++.so* || true
           rm -f AppDir/opt/kingsoft/wps-office/office6/libjpeg.so* || true
@@ -101,6 +104,7 @@
           # 2. Copy and patch launcher scripts
           cp -r usr/bin/* AppDir/usr/bin/
           rm -f AppDir/usr/bin/misc || true
+          chmod -R u+w AppDir/usr/bin
 
           for script in AppDir/usr/bin/*; do
             if [ -f "$script" ]; then
@@ -120,6 +124,7 @@
 
               # Use env bash instead of a hardcoded /bin/bash path
               sed -i '1s|^#!/bin/bash$|#!/usr/bin/env bash|' "$script"
+              chmod 0755 "$script"
             fi
           done
 
@@ -127,11 +132,16 @@
           cp -r usr/share/* AppDir/usr/share/
           cp -r etc/* AppDir/etc/ 2>/dev/null || true
 
+          # Normalize permissions for desktop entries, icons, and shared assets
+          find AppDir/usr/share -type d -exec chmod 0755 {} +
+          find AppDir/usr/share -type f -exec chmod 0644 {} +
+
           # Add standard Office category to desktop entry if missing
           sed -i 's|^Categories=.*|&Office;|' AppDir/usr/share/applications/wps-office-prometheus.desktop
+          chmod 0644 AppDir/usr/share/applications/wps-office-prometheus.desktop
 
-          # 4. Create AppDir root specifications
-          ln -sf usr/share/applications/wps-office-prometheus.desktop AppDir/wps-office-prometheus.desktop
+          # 4. Create AppDir root specifications (copy .desktop directly instead of symlinking)
+          cp -p AppDir/usr/share/applications/wps-office-prometheus.desktop AppDir/wps-office-prometheus.desktop
           ln -sf usr/share/icons/hicolor/scalable/apps/wps-office2023-kprometheus.svg AppDir/wps-office2023-kprometheus.svg
           ln -sf wps-office2023-kprometheus.svg AppDir/.DirIcon
 
@@ -310,7 +320,7 @@
           done
           exit "$WPS_STATUS"
           EOF
-          chmod +x AppDir/AppRun
+          chmod 0755 AppDir/AppRun
 
           # 6. Package AppImage using appimagetool
           install -m755 ${appimagetool} ./appimagetool
