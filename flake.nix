@@ -162,25 +162,36 @@
             unset WAYLAND_DISPLAY
           fi
 
-          # HiDPI: Qt 5 ignores GDK_SCALE. On XWayland desktops that leave
-          # windows unscaled (e.g. Hyprland xwayland:force_zero_scaling=true,
-          # where Omarchy sets GDK_SCALE), scale WPS to match GTK windows.
-          if [ -z "''${QT_SCALE_FACTOR:-}" ] && [ -z "''${QT_SCREEN_SCALE_FACTORS:-}" ]; then
+          # HiDPI: WPS's themed UI ignores QT_SCALE_FACTOR and follows Qt's
+          # logical DPI instead. On XWayland desktops that leave windows
+          # unscaled (e.g. Hyprland xwayland:force_zero_scaling=true), raise
+          # QT_FONT_DPI to 96 * scale. Prefer the compositor's actual scale
+          # for the focused monitor (GDK_SCALE is only a fallback), so a
+          # normal 1x monitor keeps WPS's default DPI.
+          if [ -z "''${QT_FONT_DPI:-}" ]; then
             WPS_SCALE_VALUE="''${WPS_SCALE:-}"
-            if [ -z "$WPS_SCALE_VALUE" ]; then
+            WPS_SCALE_RESOLVED=""
+            if [ -z "$WPS_SCALE_VALUE" ] && [ -n "''${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
+              if hyprctl getoption xwayland:force_zero_scaling 2>/dev/null | grep -q 'bool: true'; then
+                WPS_MONITOR_SCALE="$(hyprctl monitors -j 2>/dev/null | awk '/"scale":/ { s=$0; gsub(/[^0-9.]/, "", s) } /"focused": true/ { print s; exit }')"
+                if [ -n "$WPS_MONITOR_SCALE" ]; then
+                  WPS_SCALE_VALUE="$WPS_MONITOR_SCALE"
+                  case "$WPS_SCALE_VALUE" in ""|0|0.*|1|1.0*) WPS_SCALE_VALUE="" ;; esac
+                  WPS_SCALE_RESOLVED=1
+                fi
+              else
+                # Compositor scales XWayland windows itself in this mode.
+                WPS_SCALE_RESOLVED=1
+              fi
+            fi
+            if [ -z "$WPS_SCALE_VALUE" ] && [ -z "$WPS_SCALE_RESOLVED" ]; then
               case "''${GDK_SCALE:-}" in
                 ""|0|1|*[!0-9.]*) ;;
                 *) WPS_SCALE_VALUE="$GDK_SCALE" ;;
               esac
             fi
-            if [ -z "$WPS_SCALE_VALUE" ] && [ -n "''${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
-              if hyprctl getoption xwayland:force_zero_scaling 2>/dev/null | grep -q 'bool: true'; then
-                WPS_SCALE_VALUE="$(hyprctl monitors 2>/dev/null | sed -n 's/.* scale: \([0-9][0-9.]*\).*/\1/p' | head -n 1)"
-                case "$WPS_SCALE_VALUE" in ""|0|0.*|1|1.0*) WPS_SCALE_VALUE="" ;; esac
-              fi
-            fi
             if [ -n "$WPS_SCALE_VALUE" ]; then
-              export QT_SCALE_FACTOR="$WPS_SCALE_VALUE"
+              export QT_FONT_DPI="$(awk -v s="$WPS_SCALE_VALUE" 'BEGIN { printf "%d", 96 * s + 0.5 }')"
             fi
           fi
 
