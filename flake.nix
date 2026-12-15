@@ -107,6 +107,9 @@
               # Point installation path to AppImage runtime mount root
               sed -i "s|/opt/kingsoft/wps-office|\''${APPDIR}/opt/kingsoft/wps-office|g" "$script"
 
+              # Honour XDG_CONFIG_HOME the same way WPS itself does
+              sed -i 's|''${HOME}/\.config|''${XDG_CONFIG_HOME:-$HOME/.config}|g' "$script"
+
               # Prevent the upstream wrapper from dropping external LD_LIBRARY_PATH entries
               sed -i 's|export LD_LIBRARY_PATH=\([^$].*\)|export LD_LIBRARY_PATH=\1:$LD_LIBRARY_PATH|g' "$script"
               sed -i 's|LD_LIBRARY_PATH=\([^$].*\)|LD_LIBRARY_PATH=\1:$LD_LIBRARY_PATH|g' "$script"
@@ -114,6 +117,9 @@
               # Remove stdout/stderr redirection for easier diagnosis
               sed -i 's|> /dev/null 2>&1||g' "$script"
               sed -i 's|&> /dev/null||g' "$script"
+
+              # Use env bash instead of a hardcoded /bin/bash path
+              sed -i '1s|^#!/bin/bash$|#!/usr/bin/env bash|' "$script"
             fi
           done
 
@@ -132,23 +138,78 @@
           # 5. Create AppRun entrypoint
           cat << 'EOF' > AppDir/AppRun
           #!/usr/bin/env bash
-          set -e
+          set -u
 
-          export APPDIR="''${APPDIR:-$(dirname "$(readlink -f "''${BASH_SOURCE[0]}")")}"
-          INVOKED_NAME="$(basename "''${ARGV0:-$0}")"
+          APPDIR="''${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"
+          APPDIR="$(CDPATH= cd -- "$APPDIR" && pwd -P)"
+          export APPDIR
+          INVOKED_NAME="$(basename -- "''${ARGV0:-$0}")"
 
           WPS_BASE="$APPDIR/opt/kingsoft/wps-office"
           WPS_OPT="$WPS_BASE/office6"
           CEF_DIR="$WPS_OPT/addons/cef"
 
-          # Force XCB (X11) backend to avoid missing wayland platform plugin crashes
-          export QT_QPA_PLATFORM="xcb"
-          export GDK_BACKEND="x11"
-          unset WAYLAND_DISPLAY
+          # WPS bundles Qt 5.12 with only xcb/skia platform plugins, so it has
+          # to run through X11 / XWayland. Allow an explicit override for
+          # future WPS versions that ship a Wayland platform plugin.
+          WPS_QPA="''${WPS_QPA_PLATFORM:-xcb}"
+          export QT_QPA_PLATFORM="$WPS_QPA"
+          if [ "$WPS_QPA" = "xcb" ]; then
+            export GDK_BACKEND="x11"
+            # WPS otherwise probes (and fails to load) the missing Wayland
+            # platform plugin in the main process and its helpers.
+            export XDG_SESSION_TYPE="x11"
+            unset WAYLAND_DISPLAY
+          fi
 
-          # Specify Qt platform and component plugin directories
-          export QT_QPA_PLATFORM_PLUGIN_PATH="$WPS_OPT/plugins/platforms"
-          export QT_PLUGIN_PATH="$WPS_OPT/plugins"
+          # HiDPI: Qt 5 ignores GDK_SCALE. On XWayland desktops that leave
+          # windows unscaled (e.g. Hyprland xwayland:force_zero_scaling=true,
+          # where Omarchy sets GDK_SCALE), scale WPS to match GTK windows.
+          if [ -z "''${QT_SCALE_FACTOR:-}" ] && [ -z "''${QT_SCREEN_SCALE_FACTORS:-}" ]; then
+            WPS_SCALE_VALUE="''${WPS_SCALE:-}"
+            if [ -z "$WPS_SCALE_VALUE" ]; then
+              case "''${GDK_SCALE:-}" in
+                ""|0|1|*[!0-9.]*) ;;
+                *) WPS_SCALE_VALUE="$GDK_SCALE" ;;
+              esac
+            fi
+            if [ -z "$WPS_SCALE_VALUE" ] && [ -n "''${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
+              if hyprctl getoption xwayland:force_zero_scaling 2>/dev/null | grep -q 'bool: true'; then
+                WPS_SCALE_VALUE="$(hyprctl monitors 2>/dev/null | sed -n 's/.* scale: \([0-9][0-9.]*\).*/\1/p' | head -n 1)"
+                case "$WPS_SCALE_VALUE" in ""|0|0.*|1|1.0*) WPS_SCALE_VALUE="" ;; esac
+              fi
+            fi
+            if [ -n "$WPS_SCALE_VALUE" ]; then
+              export QT_SCALE_FACTOR="$WPS_SCALE_VALUE"
+            fi
+          fi
+
+          # Input method: WPS bundles fcitx/ibus Qt plugins but only loads one
+          # when QT_IM_MODULE is set. NixOS's fcitx5 waylandFrontend module
+          # intentionally leaves QT_IM_MODULE unset (Wayland text-input is
+          # used there), so derive the X11/XWayland IM from XMODIFIERS.
+          wps_im_from_xmodifiers() {
+            case "''${XMODIFIERS:-}" in
+              *@im=fcitx*) printf '%s\n' fcitx ;;
+              *@im=ibus*) printf '%s\n' ibus ;;
+            esac
+          }
+          WPS_IM="$(wps_im_from_xmodifiers)"
+          if [ -z "$WPS_IM" ]; then
+            case "''${GTK_IM_MODULE:-}" in
+              fcitx|ibus) WPS_IM="$GTK_IM_MODULE" ;;
+            esac
+          fi
+          case "''${QT_IM_MODULE:-}" in
+            ""|wayland) [ -n "$WPS_IM" ] && export QT_IM_MODULE="$WPS_IM" ;;
+          esac
+          case "''${GTK_IM_MODULE:-}" in
+            ""|wayland) [ -n "$WPS_IM" ] && export GTK_IM_MODULE="$WPS_IM" ;;
+          esac
+
+          # WPS bundles its own Qt plugins; do not mix host Qt6 plugin dirs in.
+          export QT_QPA_PLATFORM_PLUGIN_PATH="$WPS_OPT/qt/plugins/platforms"
+          export QT_PLUGIN_PATH="$WPS_OPT/qt/plugins"
 
           # Chromium Embedded Framework runtime variables
           export CEF_PATH="$CEF_DIR"
@@ -158,8 +219,13 @@
           export PATH="$APPDIR/usr/bin:$PATH"
 
           # Assemble dynamic linker search paths
-          INTERNAL_LIBS="$CEF_DIR:$WPS_OPT:$WPS_OPT/plugins/platforms:$WPS_OPT/hardware"
-          if [ -n "$NIX_LD_LIBRARY_PATH" ]; then
+          INTERNAL_LIBS="$CEF_DIR:$WPS_OPT:$WPS_OPT/qt/plugins/platforms:$WPS_OPT/hardware"
+          # Fallback for NixOS sessions that did not import nix-ld's
+          # NIX_LD_LIBRARY_PATH variable (harmless on FHS systems).
+          if [ -z "''${NIX_LD_LIBRARY_PATH:-}" ] && [ -d /run/current-system/sw/share/nix-ld/lib ]; then
+            export NIX_LD_LIBRARY_PATH=/run/current-system/sw/share/nix-ld/lib
+          fi
+          if [ -n "''${NIX_LD_LIBRARY_PATH:-}" ]; then
             export LD_LIBRARY_PATH="$INTERNAL_LIBS:$NIX_LD_LIBRARY_PATH''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           else
             export LD_LIBRARY_PATH="$INTERNAL_LIBS''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -185,7 +251,53 @@
               ;;
           esac
 
-          exec "$TARGET" --no-sandbox --disable-gpu-sandbox "$@"
+          wps_cleanup() {
+            for p in /proc/[0-9]*; do
+              [ -r "$p/exe" ] || continue
+              wps_exe="$(readlink "$p/exe" 2>/dev/null)" || continue
+              case "$wps_exe" in
+                "$APPDIR"/*)
+                  kill -KILL "''${p#/proc/}" 2>/dev/null || true
+                  ;;
+              esac
+            done
+          }
+
+          "$TARGET" --no-sandbox --disable-gpu-sandbox "$@" &
+          WPS_PID=$!
+
+          wps_on_signal() {
+            kill -TERM "$WPS_PID" 2>/dev/null || true
+          }
+          trap wps_on_signal TERM INT HUP
+
+          WPS_STATUS=0
+          while :; do
+            wait "$WPS_PID"
+            WPS_STATUS=$?
+            kill -0 "$WPS_PID" 2>/dev/null || break
+          done
+
+          # The main WPS process has exited. Terminate the detached cloud-sync
+          # daemon (wpscloudsvr) and any leftover helpers immediately, while
+          # the AppImage is still mounted. Otherwise the runtime unmounts the
+          # squashfs underneath them and they die with SIGBUS (crash reports
+          # on exit). SIGKILL also avoids WPS's own throwing exit handlers in
+          # its CEF helpers.
+          wps_i=0
+          while [ "$wps_i" -lt 25 ]; do
+            wps_cleanup
+            wps_remaining=0
+            for p in /proc/[0-9]*; do
+              [ -r "$p/exe" ] || continue
+              wps_exe="$(readlink "$p/exe" 2>/dev/null)" || continue
+              case "$wps_exe" in "$APPDIR"/*) wps_remaining=1 ;; esac
+            done
+            [ "$wps_remaining" = 0 ] && break
+            sleep 0.2
+            wps_i=$((wps_i + 1))
+          done
+          exit "$WPS_STATUS"
           EOF
           chmod +x AppDir/AppRun
 
