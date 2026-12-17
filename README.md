@@ -57,9 +57,10 @@ QT_FONT_DPI=144 ./result/WPS-Office-CN-*.AppImage
 
 | 变量 | 取值 | 说明 |
 | --- | --- | --- |
-| `WPS_QPA_PLATFORM` | `auto`（默认）、`wayland`、`xcb` | `auto` 仅在 Wayland socket 可用且内置 Qt Wayland 插件存在时使用原生 Wayland，否则走 xcb。显式 `wayland` 但缺少内置插件时会告警并回退 xcb。也尊重外部的 `QT_QPA_PLATFORM=wayland\|xcb`（`WPS_QPA_PLATFORM` 优先）。 |
+| `WPS_QPA_PLATFORM` | `auto`（默认）、`wayland`、`xcb` | `auto` 仅在 Wayland socket 可用且内置 Qt Wayland 插件存在时使用原生 Wayland，否则走 xcb。显式 `wayland` 但缺少内置插件时会告警并回退 xcb。也尊重外部的 `QT_QPA_PLATFORM`（`WPS_QPA_PLATFORM` 优先），并兼容 `wayland;xcb` 这类回退列表：列表含 `wayland` 时，若原生 Wayland 可用则优先，否则走 xcb。 |
 | `WPS_UI_SCALE` | 数字（如 `1.5`）、`auto`、`off`、`0` | 仅 xcb 路径生效；非空值优先于自动检测。`off`/`0` 关闭自动缩放，`auto` 走合成器检测。原生 Wayland 下忽略。旧名称 `WPS_SCALE` 仍兼容（`WPS_UI_SCALE` 优先）。 |
-| `QT_FONT_DPI`、`QT_SCALE_FACTOR`、`QT_SCREEN_SCALE_FACTORS`、`QT_AUTO_SCREEN_SCALE_FACTOR` | — | 若已在外部设置，启动器不再自动设置或覆盖 `QT_FONT_DPI`。注意 WPS 主题界面实际跟随的是 logical DPI（`QT_FONT_DPI`），`QT_SCALE_FACTOR` 对主题界面基本无效；把它设上主要表示“由用户自行接管缩放”。 |
+| `QT_FONT_DPI` | 数字 | 若已在外部设置，启动器不再自动设置或覆盖它。这是 WPS 实际生效的缩放入口。 |
+| `QT_SCALE_FACTOR`、`QT_SCREEN_SCALE_FACTORS`、`QT_AUTO_SCREEN_SCALE_FACTOR` | — | **对 WPS 无效**：实测设置 `QT_SCALE_FACTOR=2` 或 `QT_SCREEN_SCALE_FACTORS=2` 时，WPS 窗口尺寸与 CEF 的 `--force-device-scale-factor` 均不变，界面仍只按 logical DPI（`QT_FONT_DPI`）缩放。启动器不会因为设置了这些变量而跳过自动缩放；请改用 `QT_FONT_DPI` 或 `WPS_UI_SCALE`。 |
 | `QT_IM_MODULE` | `fcitx5`、`fcitx`、`ibus` 等 | 显式设置（如 `ibus`）会保留；`fcitx`/`fcitx5` 在检测到 fcitx5 运行时会规范为 `fcitx5`。未设置或为 `wayland` 时按 `XMODIFIERS` / `INPUT_METHOD` / `GTK_IM_MODULE` 与 fcitx5 运行状态自动选择。 |
 | `XMODIFIERS`、`INPUT_METHOD`、`GTK_IM_MODULE` | — | 自动推断输入法的输入来源。`GTK_IM_MODULE` 未设置或为 `wayland` 时会被规范为 `fcitx` 或 `ibus`。 |
 | `GDK_SCALE` | 数字 | 仅在纯 X11 会话（或 Hyprland 无法读取显示器 scale 时）作为回退缩放来源；其他 Wayland 合成器不会使用，避免与合成器缩放叠加。 |
@@ -70,7 +71,7 @@ WPS 自带的 Qt 5.12.12 经过改名（库名带 `Kso` 后缀、命名空间为
 
 - 主题界面通过 `kso_qt::QStyleHelper::dpiScaled()` 等按 logical DPI 计算尺寸与字体；
 - 内嵌 CEF 启动参数里会加入 `--force-device-scale-factor=<logicalDotsPerInch / 96>`；
-- WPS 自身启动时还会 `unsetenv("QT_SCREEN_SCALE_FACTORS")`，因此 `QT_SCALE_FACTOR` / `QT_SCREEN_SCALE_FACTORS` 不是可靠的缩放入口。
+- 实测 `QT_SCALE_FACTOR=2`、`QT_SCREEN_SCALE_FACTORS=2` 都不会改变 WPS 窗口尺寸与 CEF 缩放因子（部分入口还会清除 `QT_SCREEN_SCALE_FACTORS`），因此只有 `QT_FONT_DPI` 是有效的应用侧缩放入口。
 
 所以本项目的做法是：**在需要应用侧缩放的 XWayland 场景设置 `QT_FONT_DPI = 96 * scale`**，让 Qt 的 logical DPI 变化同时驱动 WPS UI 与 CEF。不同桌面下的处理如下：
 
@@ -87,7 +88,8 @@ WPS 自带的 Qt 5.12.12 经过改名（库名带 `Kso` 后缀、命名空间为
 - **在改写 `WAYLAND_DISPLAY` / `XDG_SESSION_TYPE` 之前完成会话与缩放检测**，否则 Wayland 会话会被误判成纯 X11。
 - 自动缩放时使用 `hyprctl monitors` 中聚焦显示器的 scale，仅在读取失败时回退 `GDK_SCALE`。
 - 分数缩放会换算为整数 DPI（`1.25 → 120`、`1.5 → 144`、`2 → 192`）；WPS 的 `dpiScaled` 按 `dpi / 96` 计算，不需要额外设置 `QT_SCALE_FACTOR_ROUNDING_POLICY`。
-- 如果用户显式设置了 `QT_FONT_DPI` / `QT_SCALE_FACTOR` / `QT_SCREEN_SCALE_FACTORS` / `QT_AUTO_SCREEN_SCALE_FACTOR`，启动器完全跳过自动缩放。
+- 只有外部显式设置 `QT_FONT_DPI` 时启动器才跳过自动缩放；`QT_SCALE_FACTOR` 等变量对 WPS 无效，不再作为接管缩放的信号。
+- **与 `Xft.dpi` 不会叠加成 4x**：参考项目（Qt 高 DPI + `QT_SCALE_FACTOR`）存在 `Xft.dpi=192` 与 `QT_SCALE_FACTOR=2` 相乘成 4x 的坑；WPS 不使用 `QT_SCALE_FACTOR`，而 `QT_FONT_DPI` 直接覆盖 logical DPI。实测同时设置 `Xft.dpi: 192`（X 资源）与 `QT_FONT_DPI=192` 时，WPS 登录窗口尺寸仍为 2x、CEF 因子仍为 `2`，不会二次放大。不要照搬参考项目给 WPS 设置 `QT_SCREEN_SCALE_FACTORS` / `QT_SCALE_FACTOR`，它们对 WPS 不起作用。
 - 从 1x 切换到高缩放后，旧配置里可能保存过超大逻辑窗口尺寸，首次调整或最大化一次即可。
 
 ## fcitx5 说明
@@ -107,6 +109,8 @@ WPS 自己的 Qt 插件目录 `office6/qt/plugins/platforminputcontexts/` 中已
 4. `GTK_IM_MODULE` 未设置或为 `wayland` 时，按最终输入法设为 `fcitx` 或 `ibus`。
 
 `QT_IM_MODULE` 必须在 WPS 创建 `QApplication` / 输入上下文之前生效；这些设置都在 `AppRun` 中、启动主进程前完成。
+
+若启动环境缺少 `DBUS_SESSION_BUS_ADDRESS`（例如从某些 systemd 服务启动），而 `$XDG_RUNTIME_DIR/bus` 存在，`AppRun` 会自动补上 `unix:path=$XDG_RUNTIME_DIR/bus`，避免 fcitx5 插件连不上会话总线。
 
 ### 让候选窗跟随缩放（`Xft.dpi`）
 
@@ -160,6 +164,23 @@ busctl --user list | grep -E 'org\.fcitx\.Fcitx5|org\.fcitx\.Fcitx-|org\.freedes
 
 WPS 界面的中文输入最终仍需在真实文档输入框与网页/云文档输入框中人工验收（能打字、能选词、能删除组合串）；环境变量与插件加载成功只证明到框架层。
 
+## 已知上游问题：WPS 后台 helper 的 coredump
+
+运行 WPS 时 `coredumpctl` 中可能出现以下 coredump；它们都来自 **WPS 自带的 Qing / 云服务后台 helper**，不是 AppImage 卸载或 AppRun 清理造成的：
+
+- `wpsoffice Run -Entry=EntryPoint .../addons/kcef/libjsapibrowser.so --from=wpsoffice`（或 `--from=qing`）：退出时 SIGABRT。日志中可见
+  `terminate called after throwing an instance of 'std::range_error'` / `what(): wstring_convert::to_bytes`；
+  调用栈为 `EntryPointWithSandbox -> exit -> libkrt.so 的全局析构函数 -> std::terminate`。
+- `wpscloudsvr ...`（如 `/qingbangong`、`/messagepush`、`/krecentfile`）：偶发 SIGSEGV（例如 `KHoneycomb` 线程内 Qt5Core 崩溃）。
+
+已核实：
+
+1. 直接运行解包后的 AppDir（不经过 AppImage 挂载）同样触发这些崩溃，因此与 FUSE/squashfs 无关；
+2. 这些 helper 在主 WPS 进程仍存活时就可能各自退出并崩溃，不限于关闭应用时；
+3. `AppRun` 的退出清理只在主进程退出后 `SIGKILL` 残留的 WPS 进程，以避免 AppImage 卸载后出现 SIGBUS；它无法拦截子进程自己调用 `exit()` 时的崩溃。
+
+这是 WPS 12.1.2.29183 自身的上游缺陷（WPS 社区也有云服务退出崩溃的反馈），仅靠打包层/启动器无法根治。若只是不希望生成 core 文件，可以在启动前执行 `ulimit -c 0`（但 systemd-coredump 仍可能留下无 core 文件的记录，且真正崩溃时会失去现场）；要彻底避免需要等待 WPS 修复或禁用其云/Qing 功能。
+
 ## 项目结构
 
 | 路径 | 说明 |
@@ -176,6 +197,7 @@ WPS 界面的中文输入最终仍需在真实文档输入框与网页/云文档
 - 多显示器混合缩放下，XWayland 路径使用启动时聚焦显示器的单一 scale；原生 Wayland 无此限制。
 - WPS 自带的 fcitx 插件不支持 client-side UI，候选窗缩放依赖系统 `Xft.dpi` 配置，无法仅靠 AppImage 内环境变量完成。
 - XWayland 下 `QT_SCALE_FACTOR` / `QT_SCREEN_SCALE_FACTORS` 不是 WPS 主题界面的有效缩放入口；请使用 `QT_FONT_DPI` 或 `WPS_UI_SCALE`。
+- WPS 后台 Qing / 云服务 helper（`libjsapibrowser.so`、`wpscloudsvr`）在退出时会触发上游 SIGABRT / SIGSEGV coredump，详见上文“已知上游问题”一节。
 - WPS 本体为闭源软件，真实中文输入、CEF 网页渲染与打印等功能仍需人工验收。
 
 ## 第三方与许可

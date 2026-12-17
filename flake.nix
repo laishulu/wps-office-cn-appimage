@@ -187,21 +187,34 @@
             [ -S "$socket" ]
           }
 
-          requested_platform="''${WPS_QPA_PLATFORM:-''${QT_QPA_PLATFORM:-auto}}"
-          case "$requested_platform" in
-            wayland|wayland-egl) platform=wayland ;;
-            xcb|x11|xcb-egl) platform=xcb ;;
-            auto|"")
-              if [ "$WPS_WAYLAND_SESSION" = 1 ] && wps_wayland_socket_present && wps_wayland_plugin_present; then
-                platform=wayland
-              else
-                platform=xcb
-              fi
-              ;;
-            *)
-              platform=xcb
-              ;;
-          esac
+          # QT_QPA_PLATFORM may be a fallback list such as "wayland;xcb"
+          # (common on NixOS/Hyprland). Do not compare it as a single value:
+          # a list containing wayland should prefer native Wayland when it is
+          # actually usable.
+          wps_auto_platform() {
+            if [ "$WPS_WAYLAND_SESSION" = 1 ] && wps_wayland_socket_present && wps_wayland_plugin_present; then
+              printf '%s\n' wayland
+            else
+              printf '%s\n' xcb
+            fi
+          }
+
+          wps_parse_platform() {
+            case "$1" in
+              wayland|wayland-egl) printf '%s\n' wayland ;;
+              xcb|x11|xcb-egl) printf '%s\n' xcb ;;
+              auto|"") wps_auto_platform ;;
+              *wayland*) wps_auto_platform ;;
+              *xcb*|*x11*) printf '%s\n' xcb ;;
+              *) printf '%s\n' xcb ;;
+            esac
+          }
+
+          if [ -n "''${WPS_QPA_PLATFORM:-}" ]; then
+            platform="$(wps_parse_platform "$WPS_QPA_PLATFORM")"
+          else
+            platform="$(wps_parse_platform "''${QT_QPA_PLATFORM:-auto}")"
+          fi
           if [ "$platform" = "wayland" ] && ! wps_wayland_plugin_present; then
             echo "wps-office-cn-appimage: bundled Qt Wayland platform plugin is missing; falling back to xcb" >&2
             platform=xcb
@@ -289,7 +302,12 @@
             return 0
           }
 
-          if [ "$platform" = "xcb" ] && [ -z "''${QT_FONT_DPI:-}''${QT_SCALE_FACTOR:-}''${QT_SCREEN_SCALE_FACTORS:-}''${QT_AUTO_SCREEN_SCALE_FACTOR:-}" ]; then
+          # WPS ignores QT_SCALE_FACTOR / QT_SCREEN_SCALE_FACTORS /
+          # QT_AUTO_SCREEN_SCALE_FACTOR for its themed UI and CEF (verified:
+          # setting them does not change window geometry or the CEF scale
+          # factor). Only QT_FONT_DPI is effective, so only that variable
+          # hands scaling control to the user.
+          if [ "$platform" = "xcb" ] && [ -z "''${QT_FONT_DPI:-}" ]; then
             WPS_SCALE_REQUEST="''${WPS_UI_SCALE:-''${WPS_SCALE:-}}"
             WPS_DETECTED_SCALE=""
             case "$WPS_SCALE_REQUEST" in
@@ -323,6 +341,12 @@
           else
             export QT_QPA_PLATFORM="wayland"
             export XDG_SESSION_TYPE="wayland"
+          fi
+
+          # Launches from systemd services or some desktop files may omit the
+          # session bus address; the fcitx5 plugin needs it to reach the daemon.
+          if [ -z "''${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+            export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           fi
 
           # --- Input method ----------------------------------------------------------
