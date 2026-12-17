@@ -159,73 +159,249 @@
           WPS_OPT="$WPS_BASE/office6"
           CEF_DIR="$WPS_OPT/addons/cef"
 
-          # WPS bundles Qt 5.12 with only xcb/skia platform plugins, so it has
-          # to run through X11 / XWayland. Allow an explicit override for
-          # future WPS versions that ship a Wayland platform plugin.
-          WPS_QPA="''${WPS_QPA_PLATFORM:-xcb}"
-          export QT_QPA_PLATFORM="$WPS_QPA"
-          if [ "$WPS_QPA" = "xcb" ]; then
-            export GDK_BACKEND="x11"
-            # WPS otherwise probes (and fails to load) the missing Wayland
-            # platform plugin in the main process and its helpers.
-            export XDG_SESSION_TYPE="x11"
-            unset WAYLAND_DISPLAY
+          # Remember the original session before WPS's X11 path rewrites it.
+          WPS_ORIG_SESSION_TYPE="''${XDG_SESSION_TYPE:-}"
+          WPS_ORIG_WAYLAND_DISPLAY="''${WAYLAND_DISPLAY:-}"
+          WPS_WAYLAND_SESSION=0
+          if [ "$WPS_ORIG_SESSION_TYPE" = "wayland" ] || [ -n "$WPS_ORIG_WAYLAND_DISPLAY" ]; then
+            WPS_WAYLAND_SESSION=1
           fi
 
-          # HiDPI: WPS's themed UI ignores QT_SCALE_FACTOR and follows Qt's
-          # logical DPI instead. On XWayland desktops that leave windows
-          # unscaled (e.g. Hyprland xwayland:force_zero_scaling=true), raise
-          # QT_FONT_DPI to 96 * scale. Prefer the compositor's actual scale
-          # for the focused monitor (GDK_SCALE is only a fallback), so a
-          # normal 1x monitor keeps WPS's default DPI.
-          if [ -z "''${QT_FONT_DPI:-}" ]; then
-            WPS_SCALE_VALUE="''${WPS_SCALE:-}"
-            WPS_SCALE_RESOLVED=""
-            if [ -z "$WPS_SCALE_VALUE" ] && [ -n "''${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
-              if hyprctl getoption xwayland:force_zero_scaling 2>/dev/null | grep -q 'bool: true'; then
-                WPS_MONITOR_SCALE="$(hyprctl monitors -j 2>/dev/null | awk '/"scale":/ { s=$0; gsub(/[^0-9.]/, "", s) } /"focused": true/ { print s; exit }')"
-                if [ -n "$WPS_MONITOR_SCALE" ]; then
-                  WPS_SCALE_VALUE="$WPS_MONITOR_SCALE"
-                  case "$WPS_SCALE_VALUE" in ""|0|0.*|1|1.0*) WPS_SCALE_VALUE="" ;; esac
-                  WPS_SCALE_RESOLVED=1
-                fi
+          # --- Qt platform selection -------------------------------------------------
+          # WPS bundles Qt 5.12 with only xcb/skia platform plugins, so it normally has
+          # to run through X11/XWayland. Auto-detect a future bundled Wayland plugin so
+          # the launcher keeps working if WPS starts shipping one.
+          wps_wayland_plugin_present() {
+            [ -f "$WPS_OPT/qt/plugins/platforms/libqwayland-generic.so" ] &&
+              [ -f "$WPS_OPT/libQt5WaylandClientKso.so.5" ]
+          }
+
+          wps_wayland_socket_present() {
+            [ -n "$WPS_ORIG_WAYLAND_DISPLAY" ] || return 1
+            [ -n "''${XDG_RUNTIME_DIR:-}" ] || return 1
+            local socket
+            case "$WPS_ORIG_WAYLAND_DISPLAY" in
+              /*) socket="$WPS_ORIG_WAYLAND_DISPLAY" ;;
+              *) socket="$XDG_RUNTIME_DIR/$WPS_ORIG_WAYLAND_DISPLAY" ;;
+            esac
+            [ -S "$socket" ]
+          }
+
+          requested_platform="''${WPS_QPA_PLATFORM:-''${QT_QPA_PLATFORM:-auto}}"
+          case "$requested_platform" in
+            wayland|wayland-egl) platform=wayland ;;
+            xcb|x11|xcb-egl) platform=xcb ;;
+            auto|"")
+              if [ "$WPS_WAYLAND_SESSION" = 1 ] && wps_wayland_socket_present && wps_wayland_plugin_present; then
+                platform=wayland
               else
-                # Compositor scales XWayland windows itself in this mode.
-                WPS_SCALE_RESOLVED=1
+                platform=xcb
               fi
-            fi
-            if [ -z "$WPS_SCALE_VALUE" ] && [ -z "$WPS_SCALE_RESOLVED" ]; then
-              case "''${GDK_SCALE:-}" in
-                ""|0|1|*[!0-9.]*) ;;
-                *) WPS_SCALE_VALUE="$GDK_SCALE" ;;
-              esac
-            fi
-            if [ -n "$WPS_SCALE_VALUE" ]; then
-              export QT_FONT_DPI="$(awk -v s="$WPS_SCALE_VALUE" 'BEGIN { printf "%d", 96 * s + 0.5 }')"
-            fi
+              ;;
+            *)
+              platform=xcb
+              ;;
+          esac
+          if [ "$platform" = "wayland" ] && ! wps_wayland_plugin_present; then
+            echo "wps-office-cn-appimage: bundled Qt Wayland platform plugin is missing; falling back to xcb" >&2
+            platform=xcb
           fi
 
-          # Input method: WPS bundles fcitx/ibus Qt plugins but only loads one
-          # when QT_IM_MODULE is set. NixOS's fcitx5 waylandFrontend module
-          # intentionally leaves QT_IM_MODULE unset (Wayland text-input is
-          # used there), so derive the X11/XWayland IM from XMODIFIERS.
-          wps_im_from_xmodifiers() {
-            case "''${XMODIFIERS:-}" in
-              *@im=fcitx*) printf '%s\n' fcitx ;;
-              *@im=ibus*) printf '%s\n' ibus ;;
+          # --- HiDPI -----------------------------------------------------------------
+          # WPS's themed UI is sized from Qt's logical DPI (kso_qt style dpiScaled), and
+          # its embedded CEF is passed --force-device-scale-factor = logicalDotsPerInch
+          # / 96. WPS therefore does not follow QT_SCALE_FACTOR; raising QT_FONT_DPI to
+          # 96 * scale scales both the WPS UI and embedded web content. Detection must
+          # run before XDG_SESSION_TYPE/WAYLAND_DISPLAY are rewritten for the xcb path.
+          wps_scale_is_number() {
+            case "''${1:-}" in
+              ""|*[!0-9.]*|*.*.*|.*) return 1 ;;
+              *[0-9]*) return 0 ;;
+              *) return 1 ;;
             esac
           }
-          WPS_IM="$(wps_im_from_xmodifiers)"
-          if [ -z "$WPS_IM" ]; then
-            case "''${GTK_IM_MODULE:-}" in
-              fcitx|ibus) WPS_IM="$GTK_IM_MODULE" ;;
+
+          wps_scale_usable() {
+            wps_scale_is_number "''${1:-}" || return 1
+            awk -v s="$1" 'BEGIN { exit !(s > 1.0) }'
+          }
+
+          wps_hyprland_monitor_scale() {
+            hyprctl monitors 2>/dev/null | awk '
+              /^Monitor / {
+                if (have) {
+                  if (focused && focused_scale == "") focused_scale = scale
+                  else if (first_scale == "" && scale != "") first_scale = scale
+                }
+                have = 1; scale = ""; focused = 0; next
+              }
+              /^[[:space:]]*scale:/ { scale = $2 }
+              /^[[:space:]]*focused:/ { focused = ($2 == "yes") }
+              END {
+                if (have) {
+                  if (focused && focused_scale == "") focused_scale = scale
+                  else if (first_scale == "" && scale != "") first_scale = scale
+                }
+                if (focused_scale != "") print focused_scale
+                else if (first_scale != "") print first_scale
+              }
+            '
+          }
+
+          wps_auto_scale() {
+            local zero="" scale="" gdk=""
+            case "''${GDK_SCALE:-}" in
+              "") : ;;
+              *) if wps_scale_usable "''${GDK_SCALE:-}"; then gdk="$GDK_SCALE"; fi ;;
             esac
+
+            if [ -n "''${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
+              zero="$(hyprctl getoption xwayland:force_zero_scaling 2>/dev/null | awk '/^bool:/ { print $2; exit }')"
+              if [ "$zero" = "true" ]; then
+                scale="$(wps_hyprland_monitor_scale)"
+                if [ -n "$scale" ]; then
+                  if wps_scale_usable "$scale"; then printf '%s\n' "$scale"; fi
+                  return 0
+                fi
+                # hyprctl could not tell us the monitor scale; use GDK_SCALE if present.
+                [ -n "$gdk" ] && printf '%s\n' "$gdk"
+                return 0
+              fi
+              if [ "$zero" = "false" ]; then
+                return 0
+              fi
+              # Unknown option value: fall through to the session-type logic.
+            fi
+
+            if [ "$WPS_WAYLAND_SESSION" = 1 ]; then
+              # GNOME/KDE/Sway and other Wayland compositors scale XWayland windows
+              # themselves. Only Hyprland (above) can leave them unscaled; do not apply
+              # GDK_SCALE blindly or XWayland windows get scaled twice.
+              case "''${HYPRLAND_INSTANCE_SIGNATURE:-}" in
+                "") return 0 ;;
+                *) [ -n "$gdk" ] && printf '%s\n' "$gdk"; return 0 ;;
+              esac
+            fi
+
+            # Pure X11: no compositor scaling. Match GTK scale if it is configured;
+            # otherwise WPS picks up Xft.dpi / Qt's own DPI by itself.
+            [ -n "$gdk" ] && printf '%s\n' "$gdk"
+            return 0
+          }
+
+          if [ "$platform" = "xcb" ] && [ -z "''${QT_FONT_DPI:-}''${QT_SCALE_FACTOR:-}''${QT_SCREEN_SCALE_FACTORS:-}''${QT_AUTO_SCREEN_SCALE_FACTOR:-}" ]; then
+            WPS_SCALE_REQUEST="''${WPS_UI_SCALE:-''${WPS_SCALE:-}}"
+            WPS_DETECTED_SCALE=""
+            case "$WPS_SCALE_REQUEST" in
+              off|0)
+                ;;
+              auto|auto-dpi|"")
+                WPS_DETECTED_SCALE="$(wps_auto_scale)"
+                ;;
+              *)
+                if wps_scale_usable "$WPS_SCALE_REQUEST"; then
+                  WPS_DETECTED_SCALE="$WPS_SCALE_REQUEST"
+                elif wps_scale_is_number "$WPS_SCALE_REQUEST"; then
+                  : # <= 1: explicit "do not scale"
+                else
+                  echo "wps-office-cn-appimage: ignoring invalid WPS_UI_SCALE='$WPS_SCALE_REQUEST'" >&2
+                fi
+                ;;
+            esac
+            if [ -n "$WPS_DETECTED_SCALE" ]; then
+              export QT_FONT_DPI="$(awk -v s="$WPS_DETECTED_SCALE" 'BEGIN { printf "%d", 96 * s + 0.5 }')"
+            fi
           fi
+
+          if [ "$platform" = "xcb" ]; then
+            export QT_QPA_PLATFORM="xcb"
+            export GDK_BACKEND="x11"
+            # WPS otherwise probes (and fails to load) the missing Wayland platform
+            # plugin in the main process and its helpers.
+            export XDG_SESSION_TYPE="x11"
+            unset WAYLAND_DISPLAY
+          else
+            export QT_QPA_PLATFORM="wayland"
+            export XDG_SESSION_TYPE="wayland"
+          fi
+
+          # --- Input method ----------------------------------------------------------
+          # WPS bundles libfcitxplatforminputcontextplugin.so in its own Qt plugin
+          # directory. That plugin (fcitx-qt5 based) registers both the "fcitx" and
+          # "fcitx5" keys, accepts both in create(), and talks to fcitx5 through the
+          # org.freedesktop.portal.Fcitx portal/fcitx4 D-Bus frontends, so no extra
+          # fcitx5-qt plugin is needed and there is no fcitx4/fcitx5 key conflict.
+          wps_fcitx5_running() {
+            if command -v pgrep >/dev/null 2>&1; then
+              # Match the full command line: Nix/distro wrappers may be named
+              # .fcitx5-wrapped. Restrict to the current user.
+              pgrep -u "$(id -u)" -f '(^|/)(\.)?fcitx5(-wrapped)?( |$)' >/dev/null 2>&1
+            elif command -v fcitx5-remote >/dev/null 2>&1; then
+              fcitx5-remote -n >/dev/null 2>&1
+            else
+              return 1
+            fi
+          }
+
+          wps_im_from_session() {
+            case "''${XMODIFIERS:-}" in
+              *@im=fcitx*) printf '%s\n' fcitx; return 0 ;;
+              *@im=ibus*) printf '%s\n' ibus; return 0 ;;
+            esac
+            case "''${INPUT_METHOD:-}" in
+              fcitx|fcitx5) printf '%s\n' fcitx; return 0 ;;
+              ibus) printf '%s\n' ibus; return 0 ;;
+            esac
+            case "''${GTK_IM_MODULE:-}" in
+              fcitx|fcitx5) printf '%s\n' fcitx; return 0 ;;
+              ibus) printf '%s\n' ibus; return 0 ;;
+            esac
+            return 0
+          }
+
+          WPS_FCITX5_RUNNING=0
+          if wps_fcitx5_running; then
+            WPS_FCITX5_RUNNING=1
+          fi
+          WPS_SESSION_IM="$(wps_im_from_session)"
+
           case "''${QT_IM_MODULE:-}" in
-            ""|wayland) [ -n "$WPS_IM" ] && export QT_IM_MODULE="$WPS_IM" ;;
+            fcitx|fcitx5)
+              # Prefer the fcitx5 key when the daemon is fcitx5; both keys load the
+              # same bundled plugin.
+              if [ "$WPS_FCITX5_RUNNING" = 1 ]; then
+                export QT_IM_MODULE="fcitx5"
+              fi
+              ;;
+            ""|wayland)
+              if [ -n "$WPS_SESSION_IM" ]; then
+                case "$WPS_SESSION_IM" in
+                  fcitx)
+                    if [ "$WPS_FCITX5_RUNNING" = 1 ]; then
+                      export QT_IM_MODULE="fcitx5"
+                    else
+                      export QT_IM_MODULE="fcitx"
+                    fi
+                    ;;
+                  ibus)
+                    export QT_IM_MODULE="ibus"
+                    ;;
+                esac
+              elif [ "$WPS_FCITX5_RUNNING" = 1 ]; then
+                # Session environment missing XMODIFIERS (e.g. launched from a service):
+                # fcitx5 is running, so use it instead of Qt's compose fallback.
+                export QT_IM_MODULE="fcitx5"
+              fi
+              ;;
           esac
+
           case "''${GTK_IM_MODULE:-}" in
-            ""|wayland) [ -n "$WPS_IM" ] && export GTK_IM_MODULE="$WPS_IM" ;;
+            ""|wayland)
+              case "''${QT_IM_MODULE:-}" in
+                fcitx|fcitx5) export GTK_IM_MODULE="fcitx" ;;
+                ibus) export GTK_IM_MODULE="ibus" ;;
+              esac
+              ;;
           esac
 
           # WPS bundles its own Qt plugins; do not mix host Qt6 plugin dirs in.
