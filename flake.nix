@@ -332,15 +332,19 @@
           # org.freedesktop.portal.Fcitx portal/fcitx4 D-Bus frontends, so no extra
           # fcitx5-qt plugin is needed and there is no fcitx4/fcitx5 key conflict.
           wps_fcitx5_running() {
-            if command -v pgrep >/dev/null 2>&1; then
+            if command -v pgrep >/dev/null 2>&1 &&
               # Match the full command line: Nix/distro wrappers may be named
               # .fcitx5-wrapped. Restrict to the current user.
-              pgrep -u "$(id -u)" -f '(^|/)(\.)?fcitx5(-wrapped)?( |$)' >/dev/null 2>&1
-            elif command -v fcitx5-remote >/dev/null 2>&1; then
-              fcitx5-remote -n >/dev/null 2>&1
-            else
-              return 1
+              pgrep -u "$(id -u)" -f '(^|/)(\.)?fcitx5(-wrapped)?( |$)' >/dev/null 2>&1; then
+              return 0
             fi
+            # pgrep cannot see host processes inside a PID namespace (containers,
+            # sandboxes, some service launchers). Fall back to the D-Bus probe.
+            if command -v fcitx5-remote >/dev/null 2>&1; then
+              fcitx5-remote -n >/dev/null 2>&1
+              return $?
+            fi
+            return 1
           }
 
           wps_im_from_session() {

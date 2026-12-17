@@ -101,7 +101,7 @@ WPS 自己的 Qt 插件目录 `office6/qt/plugins/platforminputcontexts/` 中已
 
 启动器的选择逻辑：
 
-1. 用 `pgrep -u <uid> -f '(^|/)(\.)?fcitx5(-wrapped)?( |$)'` 检测当前用户是否运行 fcitx5（兼容 Nix 的 `.fcitx5-wrapped` 等包装进程名），失败时回退 `fcitx5-remote -n`。
+1. 用 `pgrep -u <uid> -f '(^|/)(\.)?fcitx5(-wrapped)?( |$)'` 检测当前用户是否运行 fcitx5（兼容 Nix 的 `.fcitx5-wrapped` 等包装进程名）；`pgrep` 不可用、未匹配到或处于 PID namespace 隔离环境时，再通过 `fcitx5-remote -n` 的 D-Bus 探测回退。
 2. `QT_IM_MODULE` 已显式为 `fcitx` / `fcitx5` 时，若 fcitx5 在运行则规范为 `fcitx5`；显式 `ibus` 等不改写。
 3. `QT_IM_MODULE` 未设置或为 `wayland` 时，从 `XMODIFIERS`、`INPUT_METHOD`、`GTK_IM_MODULE` 推断；fcitx 系在 fcitx5 运行时用 `fcitx5`，否则用 `fcitx`；都没有提示但 fcitx5 在运行时也直接用 `fcitx5`，避免 Qt 回退到 compose。
 4. `GTK_IM_MODULE` 未设置或为 `wayland` 时，按最终输入法设为 `fcitx` 或 `ibus`。
