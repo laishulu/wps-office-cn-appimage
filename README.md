@@ -53,6 +53,20 @@ QT_FONT_DPI=144 ./result/WPS-Office-CN-*.AppImage
 
 也可以通过桌面入口的 `Exec=` 或环境变量文件传入上述变量。
 
+### 通过 AM 安装
+
+[AM](https://github.com/ivan-hc/AM)（Application Manager）可以从 GitHub Release 直接安装本项目的 AppImage：
+
+```sh
+# 用户级安装（无需 root，AM 首次使用 --user 时会询问安装目录）
+am -e --user laishulu/wps-office-cn-appimage wps-office-cn
+
+# 系统级安装（需要 root 权限）
+am -e laishulu/wps-office-cn-appimage wps-office-cn
+```
+
+若只安装了 AppMan（AM 的纯用户级版本），把命令中的 `am` 换成 `appman` 并去掉 `--user` 即可。安装后可用 `am -f` 查看已安装程序、`am -u` 更新、`am -r wps-office-cn` 卸载。
+
 ## 环境变量
 
 | 变量 | 取值 | 说明 |
