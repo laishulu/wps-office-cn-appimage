@@ -65,7 +65,9 @@ am -i --user wps-office-cn
 am -i wps-office-cn
 ```
 
-若只安装了 AppMan（AM 的纯用户级版本），使用 `appman -i wps-office-cn` 即可。安装后可用 `am -f` 查看已安装程序、`am -u` 更新、`am -r wps-office-cn` 卸载。
+若只安装了 AppMan（AM 的纯用户级版本），使用 `appman -i wps-office-cn` 即可。
+
+安装后可用 `am/appman -f` 查看已安装程序、`am/appman -u` 更新、`am/appman -r wps-office-cn` 卸载。
 
 ## 环境变量
 
