@@ -14,9 +14,9 @@
       };
 
       wpsConfig = {
-        version = "12.1.2.29183";
-        url = "https://wps-linux-personal.wpscdn.cn/wps/download/ep/Linux2023/29183/wps-office_12.1.2.29183.AK.preread.sw.Personal_806791_amd64.deb";
-        hash = "sha256-d/+9wb52yDThhTwn/5Bj5J1dOx8wsgbXhXYbW/VgyDs=";
+        version = "12.1.2.30327";
+        url = "https://wps-linux-personal.wpscdn.cn/wps/download/ep/Linux2023/30327/wps-office_12.1.2.30327.AK.preread.sw.Personal_873350_amd64.deb";
+        hash = "sha256-ezslrLVfZkcZgeKISZDCNQE/6wlyFOgzgV62zBnpiL4=";
       };
 
       debFile =
